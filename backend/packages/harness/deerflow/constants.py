@@ -53,6 +53,16 @@ MCP_TASK_NAME_MAX_LENGTH = 255
 MCP_TASK_RESULT_ARTIFACT_MAX_BYTES = 65_536
 MCP_TASK_POLL_AFTER_MAX_SECONDS = 86_400
 
+# MCP elicitation bridge limits. A parked tool call waits at most this long for
+# the user's out-of-band form answer before the request is cancelled back to
+# the server; the pending cap bounds memory when a server spams requests that
+# no human answers, and the request-payload cap bounds the server-authored
+# message + requestedSchema that travel into the registry, SSE payload, and
+# HTTP list response.
+MCP_ELICITATION_TIMEOUT_SECONDS = 300.0
+MCP_ELICITATION_MAX_PENDING = 64
+MCP_ELICITATION_REQUEST_MAX_BYTES = 16_384
+
 # Persisted run-event envelope limits. Runtime definitions and the ORM both
 # import these from this dependency-free module so lower layers never need to
 # initialize deerflow.runtime just to validate storage constraints.

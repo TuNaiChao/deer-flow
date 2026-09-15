@@ -63,6 +63,9 @@ async function captureThreadStreamOptions() {
     }),
     useUpdateSubtask: () => rs.fn(),
   }));
+  rs.doMock("@/core/mcp-elicitation/context", () => ({
+    useApplyMcpElicitationEvent: () => rs.fn(),
+  }));
 
   const { useThreadStream } = await import("@/core/threads/hooks");
   function ThreadStreamCapture() {

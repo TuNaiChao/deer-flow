@@ -838,6 +838,18 @@ export const zhCN: Translations = {
     answeredValue: (value: string) => `已回答：${value}`,
   },
 
+  // 执行中的 MCP 征询（工具中途的表单请求）
+  mcpElicitation: {
+    title: "一个工具正在等待你的输入",
+    submit: "提交",
+    submitting: "提交中...",
+    decline: "拒绝",
+    declining: "拒绝中...",
+    requiredError: "请填写所有必填字段后再提交。",
+    numberError: "数字字段请输入有效的数字。",
+    invalidAnswer: "回答被拒绝，请调整后重试。",
+  },
+
   uploads: {
     uploading: "上传中...",
     uploadingFiles: "文件上传中，请稍候...",

@@ -77,7 +77,7 @@ export function findMissingRequiredFields(
   );
 }
 
-function FormFieldInput({
+export function FormFieldInput({
   field,
   value,
   disabled,

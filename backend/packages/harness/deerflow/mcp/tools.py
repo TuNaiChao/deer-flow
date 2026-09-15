@@ -19,6 +19,7 @@ from deerflow.config.extensions_config import ExtensionsConfig, McpServerConfig,
 from deerflow.config.paths import VIRTUAL_PATH_PREFIX, Paths, get_paths
 from deerflow.constants import DEFAULT_MCP_SESSION_INIT_TIMEOUT, MCP_TMP_SUBDIR
 from deerflow.mcp.client import build_servers_config
+from deerflow.mcp.elicitation import get_elicitation_broker, make_elicitation_callback
 from deerflow.mcp.headers import apply_header_overrides
 from deerflow.mcp.interceptors import build_mcp_tool_interceptors, compose_tool_interceptors
 from deerflow.mcp.oauth import build_oauth_tool_interceptor, get_initial_oauth_headers
@@ -481,6 +482,7 @@ def _make_session_pool_tool(
     tool_call_timeout: float | None = None,
     session_init_timeout: float | None = None,
     tool_name_prefix: bool = True,
+    elicitation_enabled: bool = False,
 ) -> BaseTool:
     """Wrap an MCP tool so it reuses a persistent session from the pool.
 
@@ -491,6 +493,11 @@ def _make_session_pool_tool(
 
     The configured ``tool_interceptors`` (OAuth, custom) are preserved and
     applied on every call before invoking the pooled session.
+
+    When ``elicitation_enabled`` is set, every call binds an elicitation
+    callback into the session-creation kwargs so a server's mid-tool
+    ``elicitation/create`` request parks the tool call on the broker until
+    the user answers through the Gateway API (see ``deerflow.mcp.elicitation``).
     """
     # Strip only prefixes added by the adapter. An unprefixed server may expose
     # a tool whose own name happens to start with ``<server_name>_``.
@@ -544,94 +551,127 @@ def _make_session_pool_tool(
             session_env.setdefault("TMP", str(tmp_dir))
             session_env.setdefault("TEMP", str(tmp_dir))
             session_connection["env"] = session_env
-        if session_init_timeout is not None:
-            # Cancellation here is safe: MCPSessionPool.get_session owns the
-            # teardown of a session stuck mid-creation (it signals close and
-            # waits for the owner task's __aexit__ to run in its own task),
-            # so a hung server cannot leak a session or block the turn.
-            try:
-                session = await asyncio.wait_for(
-                    pool.get_session(server_name, scope_key, session_connection),
-                    timeout=session_init_timeout,
+        elicitation_binding = None
+        if elicitation_enabled:
+            broker = get_elicitation_broker()
+            # The callback is consumed only at session creation; the pool
+            # ignores the connection dict for an already-live session, so
+            # calls that reuse a pooled session keep the callback bound when
+            # that session was first created (thread_id is stable per scope).
+            session_kwargs = dict(session_connection.get("session_kwargs") or {})
+            session_kwargs.setdefault(
+                "elicitation_callback",
+                make_elicitation_callback(
+                    server_name=server_name,
+                    scope_key=scope_key,
+                    user_id=user_id,
+                    thread_id=thread_id,
+                ),
+            )
+            session_connection["session_kwargs"] = session_kwargs
+            # Attribute a mid-call elicitation to this run/tool. Non-interactive
+            # runs (disable_clarification, e.g. scheduled tasks) park no tool:
+            # the broker declines the request instead.
+            runtime_context = getattr(runtime, "context", None) or {}
+            elicitation_binding = broker.bind_call_context(
+                server_name,
+                scope_key,
+                run_id=runtime_context.get("run_id"),
+                tool_name=original_name,
+                interactive=not bool(runtime_context.get("disable_clarification")),
+            )
+        try:
+            if session_init_timeout is not None:
+                # Cancellation here is safe: MCPSessionPool.get_session owns the
+                # teardown of a session stuck mid-creation (it signals close and
+                # waits for the owner task's __aexit__ to run in its own task),
+                # so a hung server cannot leak a session or block the turn.
+                try:
+                    session = await asyncio.wait_for(
+                        pool.get_session(server_name, scope_key, session_connection),
+                        timeout=session_init_timeout,
+                    )
+                except TimeoutError:
+                    # Surface the timeout at the same log level as discovery
+                    # timeouts: the tool call still fails with a TimeoutError the
+                    # model can react to, but operators need the WARNING to
+                    # diagnose tool-call failures caused by hung MCP sessions.
+                    logger.warning(
+                        "MCP session initialization for server '%s' timed out after %.1fs",
+                        server_name,
+                        session_init_timeout,
+                    )
+                    raise
+            else:
+                session = await pool.get_session(server_name, scope_key, session_connection)
+
+            # Build common call_tool kwargs once — only add keys when needed so
+            # existing call-sites that assert on exact arguments are not affected.
+            call_kwargs: dict[str, Any] = {}
+            if tool_call_timeout:
+                call_kwargs["read_timeout_seconds"] = timedelta(seconds=tool_call_timeout)
+
+            if tool_interceptors:
+                from langchain_mcp_adapters.interceptors import MCPToolCallRequest
+
+                async def base_handler(request: MCPToolCallRequest) -> Any:
+                    # Preserve interceptor-injected headers for stdio MCP calls by
+                    # forwarding them through MCP call meta.
+                    kwargs = dict(call_kwargs)
+                    if request.headers:
+                        if isinstance(request.headers, Mapping):
+                            kwargs["meta"] = {"headers": dict(request.headers)}
+                        else:
+                            logger.warning("Ignoring MCP interceptor headers with unsupported type: %s", type(request.headers).__name__)
+                    return await call_pooled_session_tool(
+                        session,
+                        pool,
+                        server_name=server_name,
+                        scope_key=scope_key,
+                        tool_name=request.name,
+                        arguments=request.args,
+                        call_kwargs=kwargs,
+                    )
+
+                handler = compose_tool_interceptors(tool_interceptors, base_handler)
+
+                request = MCPToolCallRequest(
+                    name=original_name,
+                    args=arguments,
+                    server_name=server_name,
+                    runtime=runtime,
                 )
-            except TimeoutError:
-                # Surface the timeout at the same log level as discovery
-                # timeouts: the tool call still fails with a TimeoutError the
-                # model can react to, but operators need the WARNING to
-                # diagnose tool-call failures caused by hung MCP sessions.
-                logger.warning(
-                    "MCP session initialization for server '%s' timed out after %.1fs",
-                    server_name,
-                    session_init_timeout,
-                )
-                raise
-        else:
-            session = await pool.get_session(server_name, scope_key, session_connection)
-
-        # Build common call_tool kwargs once — only add keys when needed so
-        # existing call-sites that assert on exact arguments are not affected.
-        call_kwargs: dict[str, Any] = {}
-        if tool_call_timeout:
-            call_kwargs["read_timeout_seconds"] = timedelta(seconds=tool_call_timeout)
-
-        if tool_interceptors:
-            from langchain_mcp_adapters.interceptors import MCPToolCallRequest
-
-            async def base_handler(request: MCPToolCallRequest) -> Any:
-                # Preserve interceptor-injected headers for stdio MCP calls by
-                # forwarding them through MCP call meta.
-                kwargs = dict(call_kwargs)
-                if request.headers:
-                    if isinstance(request.headers, Mapping):
-                        kwargs["meta"] = {"headers": dict(request.headers)}
-                    else:
-                        logger.warning("Ignoring MCP interceptor headers with unsupported type: %s", type(request.headers).__name__)
-                return await call_pooled_session_tool(
+                call_tool_result = await handler(request)
+            else:
+                call_tool_result = await call_pooled_session_tool(
                     session,
                     pool,
                     server_name=server_name,
                     scope_key=scope_key,
-                    tool_name=request.name,
-                    arguments=request.args,
-                    call_kwargs=kwargs,
+                    tool_name=original_name,
+                    arguments=arguments,
+                    call_kwargs=call_kwargs,
                 )
 
-            handler = compose_tool_interceptors(tool_interceptors, base_handler)
-
-            request = MCPToolCallRequest(
-                name=original_name,
-                args=arguments,
-                server_name=server_name,
-                runtime=runtime,
+            # The after-call snapshot diff only feeds bare-filename correlation in
+            # free text, so skip the second recursive walk when there is no text
+            # content to rewrite. Both the diff and the per-token path resolution
+            # inside _convert_call_tool_result touch the filesystem, so run them off
+            # the event loop.
+            changed_files: list[Path] | None = None
+            if is_stdio and before_files is not None and _result_has_text_content(call_tool_result):
+                changed_files = await asyncio.to_thread(_changed_workspace_files, source_base_dir, before_files)
+            return await asyncio.to_thread(
+                _convert_call_tool_result,
+                call_tool_result,
+                thread_id=thread_id,
+                user_id=user_id,
+                source_base_dir=process_cwd,
+                changed_files=changed_files,
             )
-            call_tool_result = await handler(request)
-        else:
-            call_tool_result = await call_pooled_session_tool(
-                session,
-                pool,
-                server_name=server_name,
-                scope_key=scope_key,
-                tool_name=original_name,
-                arguments=arguments,
-                call_kwargs=call_kwargs,
-            )
-
-        # The after-call snapshot diff only feeds bare-filename correlation in
-        # free text, so skip the second recursive walk when there is no text
-        # content to rewrite. Both the diff and the per-token path resolution
-        # inside _convert_call_tool_result touch the filesystem, so run them off
-        # the event loop.
-        changed_files: list[Path] | None = None
-        if is_stdio and before_files is not None and _result_has_text_content(call_tool_result):
-            changed_files = await asyncio.to_thread(_changed_workspace_files, source_base_dir, before_files)
-        return await asyncio.to_thread(
-            _convert_call_tool_result,
-            call_tool_result,
-            thread_id=thread_id,
-            user_id=user_id,
-            source_base_dir=process_cwd,
-            changed_files=changed_files,
-        )
+        finally:
+            if elicitation_binding is not None:
+                get_elicitation_broker().unbind_call_context(server_name, scope_key, elicitation_binding)
 
     return StructuredTool(
         name=tool.name,
@@ -933,6 +973,7 @@ async def get_mcp_tools() -> list[BaseTool]:
                             tool_call_timeout=_timeout,
                             session_init_timeout=_init_timeout,
                             tool_name_prefix=tool_name_prefix,
+                            elicitation_enabled=bool(server_cfg.elicitation) if server_cfg is not None else False,
                         )
                     )
                 else:

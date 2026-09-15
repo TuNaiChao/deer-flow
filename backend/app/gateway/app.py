@@ -29,6 +29,7 @@ from app.gateway.routers import (
     input_polish,
     integrations,
     mcp,
+    mcp_elicitations,
     mcp_tasks,
     memory,
     models,
@@ -415,6 +416,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await mcp_task_service.start()
                 set_mcp_task_submitter(mcp_task_service)
                 app.state.mcp_tasks_available = True
+
+        # Surface elicitation lifecycle on the owning run's SSE stream. The
+        # bridge is resolved lazily because it is a startup-only field; events
+        # fire only while a run is live, well after startup has set it.
+        from deerflow.mcp.elicitation import get_elicitation_broker
+
+        get_elicitation_broker().set_notifier(mcp_elicitations.BridgeElicitationNotifier(app))
 
         from app.subagent_batches import SubagentBatchService
         from deerflow.subagents.batch_runtime import set_subagent_batch_submitter
@@ -805,6 +813,8 @@ This gateway provides runtime endpoints for agent runs plus custom endpoints for
 
     # Durable MCP tasks are scoped to their owning thread.
     app.include_router(mcp_tasks.router)
+    # Pending MCP elicitation answer channel, also thread-scoped.
+    app.include_router(mcp_elicitations.router)
     app.include_router(subagent_batches.router)
 
     # Memory API is mounted at /api/memory

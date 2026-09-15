@@ -736,6 +736,18 @@ export interface Translations {
     answeredValue: (value: string) => string;
   };
 
+  // Pending MCP elicitations (mid-tool form requests)
+  mcpElicitation: {
+    title: string;
+    submit: string;
+    submitting: string;
+    decline: string;
+    declining: string;
+    requiredError: string;
+    numberError: string;
+    invalidAnswer: string;
+  };
+
   // Uploads
   uploads: {
     uploading: string;

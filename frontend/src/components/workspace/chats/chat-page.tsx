@@ -11,6 +11,7 @@ import { type PromptInputMessage } from "@/components/ai-elements/prompt-input";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { ArtifactTrigger } from "@/components/workspace/artifacts";
 import { BrowserTrigger } from "@/components/workspace/browser-view";
+import { McpElicitationPanel } from "@/components/workspace/chats/mcp-elicitation-panel";
 import { ContextUsageBadge } from "@/components/workspace/context-usage-badge";
 import { ExportTrigger } from "@/components/workspace/export-trigger";
 import { GoalStatus } from "@/components/workspace/goal-status";
@@ -494,6 +495,11 @@ export default function ChatPage() {
                       : "max-w-(--container-width-md)",
                   )}
                 >
+                  {!isMock &&
+                  env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" &&
+                  !isNewThread ? (
+                    <McpElicitationPanel active={thread.isLoading} threadId={threadId} />
+                  ) : null}
                   {(hasGoal || hasTodos) && (
                     <div
                       className={cn(

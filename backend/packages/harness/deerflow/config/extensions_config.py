@@ -246,6 +246,14 @@ class McpServerConfig(BaseModel):
         default_factory=list,
         description="Ordinary submit/status/cancel tool groups managed by the durable MCP task runtime",
     )
+    elicitation: bool = Field(
+        default=False,
+        description=(
+            "Allow this server's mid-tool elicitation requests (MCP form mode) to pause the tool call and surface "
+            "a form to the user via the Gateway API. Disabled servers keep the default client behavior: requests "
+            "are declined. Only applies to pooled stdio sessions; URL-mode elicitation is always declined."
+        ),
+    )
     model_config = ConfigDict(extra="allow")
 
     @field_validator("headers")

@@ -19,6 +19,8 @@ import { getAPIClient } from "../api";
 import { fetch } from "../api/fetcher";
 import { getBackendBaseURL } from "../config";
 import { useI18n } from "../i18n/hooks";
+import { useApplyMcpElicitationEvent } from "../mcp-elicitation/context";
+import { mcpElicitationEventToUpdate } from "../mcp-elicitation/events";
 import { getMessageRunId } from "../messages/run-duration";
 import {
   hasContent,
@@ -1767,6 +1769,7 @@ export function useThreadStream({
   const queryClient = useQueryClient();
   const { tasksRef, setTasks } = useSubtaskContext();
   const updateSubtask = useUpdateSubtask();
+  const applyMcpElicitationEvent = useApplyMcpElicitationEvent();
 
   const clearPreparedReplayMasks = useCallback(
     (replay: PendingPreparedReplayMask | null) => {
@@ -1909,6 +1912,12 @@ export function useThreadStream({
         setTasks({});
         invalidateStoppedThreadCaches(queryClient, threadIdRef.current, isMock);
         toast.warning(t.conversation.streamReplayGap);
+        return;
+      }
+
+      const elicitationUpdate = mcpElicitationEventToUpdate(event);
+      if (elicitationUpdate) {
+        applyMcpElicitationEvent(elicitationUpdate);
         return;
       }
 

@@ -879,6 +879,18 @@ export const enUS: Translations = {
     answeredValue: (value: string) => `Answered: ${value}`,
   },
 
+  // Pending MCP elicitations (mid-tool form requests)
+  mcpElicitation: {
+    title: "A tool is waiting for your input",
+    submit: "Submit",
+    submitting: "Submitting...",
+    decline: "Decline",
+    declining: "Declining...",
+    requiredError: "Fill in all required fields before submitting.",
+    numberError: "Enter a valid number for number fields.",
+    invalidAnswer: "The answer was rejected. Adjust the values and try again.",
+  },
+
   // Subtasks
   uploads: {
     uploading: "Uploading...",
